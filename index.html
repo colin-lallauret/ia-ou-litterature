@@ -199,6 +199,7 @@
   #menu.in > *:nth-child(3){transition-delay:.5s}
   .m-head{text-align:center}
   .m-title{font-family:var(--book);font-weight:400;font-size:clamp(38px,7vw,112px);line-height:1.04;color:#f2f2f2;letter-spacing:-.01em}
+  .ia-logo{display:block;height:clamp(110px,19vmin,240px);width:calc(clamp(110px,19vmin,240px) * 2.1);max-width:90vw;margin:0 auto .04em}
   .m-sub{font-family:var(--book);font-style:italic;color:#8d8d96;font-size:clamp(15px,1.6vw,21px);margin-top:1em}
   .m-pick{display:flex;flex-direction:column;align-items:center}
   .m-ask{font-family:var(--book);font-size:clamp(22px,2.6vw,34px);color:#f2f2f2;margin-bottom:clamp(14px,2.6vh,26px);text-align:center}
@@ -330,7 +331,7 @@
 
 <section id="menu" aria-label="Choisir un mode">
   <div class="m-head">
-    <h1 class="m-title"><span class="glitchy" style="margin-left:0">IA</span> ou littérature,<br>qui aura le dernier mot&#8239;?</h1>
+    <h1 class="m-title"><canvas id="iaLogo" class="ia-logo" role="img" aria-label="IA"></canvas>ou littérature,<br>qui aura le dernier mot&#8239;?</h1>
     <p class="m-sub">D’après « Quand l’IA tue la littérature » de Stéphanie Parmentier</p>
   </div>
   <div class="m-pick">
@@ -1255,6 +1256,7 @@
     renderNoise();
     renderParticles(dt);
     SFX.update(ge);
+    if (MODE === 'menu') logo.tick(now / 1000);
 
     const v = Math.round((1 - g) * 100);
     if (v !== lastInteg){
@@ -1265,6 +1267,95 @@
     }
     requestAnimationFrame(frame);
   }
+
+  /* ================= Logo « IA » du menu : lettres faites de bandes verticales ================= */
+  const logo = (() => {
+    const cv = $('iaLogo'), c = cv.getContext('2d');
+    let W = 0, H = 0, p = 4, cols = [], lastDraw = 0, glitchUntil = 0;
+
+    function build(){
+      const r = cv.getBoundingClientRect();
+      const d = Math.min(2, devicePixelRatio || 1);
+      W = Math.max(1, Math.round(r.width * d)); H = Math.max(1, Math.round(r.height * d));
+      cv.width = W; cv.height = H;
+      // masque : « IA » en capitales larges et grasses
+      const off = document.createElement('canvas'); off.width = W; off.height = H;
+      const o = off.getContext('2d');
+      o.fillStyle = '#fff';
+      const FONT = '"Arial Black", "Helvetica Neue", Arial, sans-serif';
+      o.font = `900 100px ${FONT}`;
+      const cap = o.measureText('IA').actualBoundingBoxAscent || 72;
+      const fs = H * .66 / cap * 100;          // capitales = 66 % de la hauteur
+      o.font = `900 ${fs}px ${FONT}`;
+      const tw = o.measureText('IA').width;
+      const sx = Math.min(W * .96 / tw, 2.2); // étirées en largeur
+      o.save(); o.translate((W - tw * sx) / 2, H * .83); o.scale(sx, 1); o.fillText('IA', 0, 0); o.restore();
+      const a = o.getImageData(0, 0, W, H).data;
+      // une bande tous les p pixels ; on garde les segments où la lettre est pleine
+      p = Math.max(3, Math.round(H / 24));
+      cols = [];
+      for (let x = Math.floor(p / 2); x < W; x += p){
+        const runs = []; let s = -1;
+        for (let y = 0; y < H; y++){
+          const on = a[(y * W + x) * 4 + 3] > 128;
+          if (on && s < 0) s = y;
+          if (!on && s >= 0){ runs.push([s, y]); s = -1; }
+        }
+        if (s >= 0) runs.push([s, H]);
+        if (runs.length) cols.push({ x, runs, ph: Math.random() * 6.28, up: 0, dn: 0 });
+      }
+      cols.forEach(needles);
+      draw(0);
+    }
+
+    // fines aiguilles qui dépassent en haut et en bas, comme sur la référence
+    function needles(col){
+      col.up = Math.random() < .4 ? rand(H * .02, H * .17) : 0;
+      col.dn = Math.random() < .4 ? rand(H * .02, H * .14) : 0;
+    }
+
+    function pass(t, color, dx){
+      c.fillStyle = color;
+      cols.forEach((col, i) => {
+        const w = RM ? p * (i % 2 ? .38 : .62) : p * (.46 + .26 * Math.sin(t * 1.4 + i * .5 + col.ph));
+        const x = col.x - w / 2 + dx;
+        col.runs.forEach(([y0, y1]) => {
+          const len = y1 - y0, cut = Math.min(len * .14, p * 1.6);
+          // bande effilée : plus fine aux extrémités
+          c.fillRect(x + w * .2, y0, w * .6, cut);
+          c.fillRect(x, y0 + cut, w, Math.max(0, len - cut * 2));
+          c.fillRect(x + w * .2, y1 - cut, w * .6, cut);
+        });
+        const nw = Math.max(1, w * .28);
+        const top = col.runs[0][0], bot = col.runs[col.runs.length - 1][1];
+        if (col.up) c.fillRect(col.x - nw / 2 + dx, top - col.up, nw, col.up);
+        if (col.dn) c.fillRect(col.x - nw / 2 + dx, bot, nw, col.dn);
+      });
+    }
+
+    function draw(t){
+      c.clearRect(0, 0, W, H);
+      if (!RM && t < glitchUntil){
+        c.globalCompositeOperation = 'lighter';
+        pass(t, 'rgba(0,229,255,.75)', -p * 1.2);
+        pass(t, 'rgba(255,31,90,.75)', p * 1.2);
+        c.globalCompositeOperation = 'source-over';
+      }
+      pass(t, '#f2f2f2', 0);
+    }
+
+    function tick(t){
+      if (!W || RM || t - lastDraw < 1 / 40) return;
+      lastDraw = t;
+      cols.forEach(col => { if (Math.random() < .05) needles(col); });
+      if (Math.random() < .012) glitchUntil = t + rand(.08, .22);
+      draw(t);
+    }
+
+    let rt;
+    addEventListener('resize', () => { clearTimeout(rt); rt = setTimeout(build, 150); });
+    return { build, tick };
+  })();
 
   /* ================= Boutons flottants ================= */
   const fsBtn = $('fs'), backBtn = $('back');
@@ -1316,7 +1407,7 @@
   addEventListener('keydown', e => { if ((e.key === 'm' || e.key === 'M') && MODE !== 'inter') toggleSound(); });
 
   /* ================= Démarrage ================= */
-  const start = () => { showMenu(); last = performance.now(); requestAnimationFrame(frame); };
+  const start = () => { logo.build(); showMenu(); last = performance.now(); requestAnimationFrame(frame); };
   (document.fonts && document.fonts.ready ? Promise.race([document.fonts.ready, new Promise(r => setTimeout(r, 1500))]) : Promise.resolve()).then(start);
 })();
 </script>
