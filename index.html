@@ -75,6 +75,24 @@
   body.inter .tb.ai:not(.alarm){animation:invite 2.4s ease-in-out infinite}
   @keyframes invite{50%{box-shadow:0 0 0 5px rgba(47,75,255,.14)}}
   body.inter .page{cursor:text}
+  body.inter .tb.ai.lure:not(.alarm){animation:lure 1s ease-in-out infinite}
+  @keyframes lure{50%{box-shadow:0 0 0 7px rgba(47,75,255,.22),0 0 26px rgba(47,75,255,.55)}}
+
+  /* Notification de l'assistant */
+  .hint{position:absolute;top:122px;right:18px;z-index:3;width:min(350px,calc(100% - 36px));display:flex;gap:12px;padding:14px 16px;border-radius:14px;
+        background:rgba(250,250,252,.94);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);
+        box-shadow:0 0 0 1px rgba(0,0,0,.08),0 20px 50px -12px rgba(0,0,0,.45);
+        opacity:0;transform:translateX(30px);pointer-events:none;transition:opacity .45s ease,transform .7s cubic-bezier(.16,1,.3,1)}
+  .hint.in{opacity:1;transform:none;pointer-events:auto}
+  .hint-ic{flex:none;width:36px;height:36px;border-radius:9px;background:var(--blue);color:#fff;display:flex;align-items:center;justify-content:center;font-size:18px;box-shadow:0 0 18px rgba(47,75,255,.5)}
+  .hint b{font-size:13px;color:#111}
+  .hint p{font-size:13.5px;line-height:1.4;color:#33333a;margin-top:2px}
+  .hint-a{display:flex;gap:8px;margin-top:10px}
+  .hint-a button{font:inherit;font-size:12.5px;padding:6px 12px;border-radius:7px;border:0;cursor:pointer}
+  #hintYes{background:var(--blue);color:#fff;font-weight:600}
+  #hintYes:hover{background:#1f38e0}
+  #hintNo{background:#e6e6ec;color:#33333a}
+  #hintNo:hover{background:#dadae2}
 
   .desk{position:relative;display:flex;justify-content:center;min-height:0;padding:clamp(12px,3.2vh,40px) clamp(10px,3vw,40px) 0;overflow:hidden}
   .page{position:relative;width:min(100%,980px);height:100%;background:var(--paper);
@@ -221,6 +239,8 @@
     .hide-s{display:none!important}
     .ribbon{gap:16px}
     .float{bottom:auto;top:max(46px,calc(env(safe-area-inset-top) + 46px))}
+    .hint{top:auto;bottom:40px;right:50%;transform:translate(50%,20px)}
+    .hint.in{transform:translate(50%,0)}
   }
   @media (max-height:520px){
     .titlebar{height:30px}.ribbon{display:none}.toolbar{padding:3px 12px}.tb{height:26px}
@@ -280,6 +300,14 @@
             <span class="hide-s">Français (France)</span>
             <span class="meter"><span class="hide-s">Intégrité du texte</span><span class="bar"><i id="barFill"></i></span><span id="integ">100 %</span></span>
           </footer>
+        </div>
+        <div id="hint" class="hint" role="status">
+          <div class="hint-ic">✦</div>
+          <div>
+            <b>Assistant IA</b>
+            <p>Besoin d’aide pour continuer&#8239;? Je peux écrire la suite à votre place.</p>
+            <div class="hint-a"><button id="hintYes">Écrire avec l’IA</button><button id="hintNo">Non merci</button></div>
+          </div>
         </div>
         <div class="tear"></div><div class="tear"></div><div class="tear"></div><div class="tear"></div>
       </div>
@@ -527,6 +555,7 @@
       },
       fadeOut(){ drone(0, .5); },
       tick(){ if (ok()) tn({ f: 2400, dur: .015, vol: .025 }); },
+      notify(){ if (ok()){ tn({ f: 1318.5, dur: .12, vol: .07, rv: .5 }); tn({ f: 1760, dur: .35, vol: .06, t: .1, rv: .6 }); } },
       select(){ if (ok()){ tn({ f: 660, dur: .14, vol: .07, rv: .5 }); tn({ f: 990, dur: .3, vol: .06, t: .07, rv: .5 }); } },
       reset(){ if (!ctx) return; drone(DRONE, .6); bedGain.gain.value = 0; buzzGain.gain.value = 0; },
       // appelé à chaque image : la couche de glitch suit l'intensité visuelle
@@ -558,6 +587,10 @@
       const s = mk('ch', shown);
       if (MODE === 'inter' && typeMode === 'human'){ if (fmt.b) s.classList.add('b'); if (fmt.i) s.classList.add('i'); if (fmt.u) s.classList.add('u'); }
       curWord.appendChild(s); chars.push(s);
+      // mot plus large que la page : on le coupe et la suite passe à la ligne
+      if (curWord.childNodes.length > 1 && curWord.offsetWidth > textEl.clientWidth - 2){
+        const nw = mk('w'); box.insertBefore(nw, cursor); nw.appendChild(s); curWord = nw;
+      }
       if (typeMode === 'prompt' && Math.random() < ge * .14){ const d = mk('ch', c); curWord.appendChild(d); chars.push(d); }
     }
     if (typeMode === 'prompt'){
@@ -566,6 +599,26 @@
     }
     SFX.key(/\s/.test(c) ? 'space' : typeMode === 'prompt' ? 'prompt' : 'human', ge);
     updateCount();
+    if (MODE === 'inter' && typeMode === 'human') maybeHint();
+  }
+
+  /* --- notification : l'IA se propose quand on écrit (mode interactif) --- */
+  let hintOn = false, hintAt = -1;
+  function maybeHint(){
+    if (pblock || busy || hintOn) return;
+    if (hintAt >= 0 && chars.length - hintAt < 160) return;
+    const lh = parseFloat(getComputedStyle(textEl).lineHeight) || 40;
+    const y = cursor.offsetTop, x = cursor.offsetLeft;
+    if ((y >= lh * .9 && x > textEl.clientWidth * .5) || y >= lh * 1.9) showHint();
+  }
+  function showHint(){
+    hintOn = true; hintAt = chars.length;
+    $('hint').classList.add('in'); btnAI.classList.add('lure');
+    SFX.notify();
+  }
+  function hideHint(){
+    hintOn = false;
+    $('hint').classList.remove('in'); btnAI.classList.remove('lure');
   }
 
   function backspace(){
@@ -850,6 +903,7 @@
   function stopAll(){
     timers.forEach(clearTimeout); timers = [];
     SFX.reset();
+    hideHint(); hintAt = -1;
     queue = []; qi = 0; wait = 0; busy = false;
     clearText();
     cursor.classList.remove('frozen');
@@ -938,6 +992,7 @@
   function userBack(){ if (MODE === 'inter' && !busy) backspace(); }
 
   function openAssistant(){
+    hideHint();
     enterPrompt();
     btnAI.classList.add('alarm'); btnAI.textContent = AI_CLOSE;
     gTarget = .05; hit(.4);
@@ -1030,6 +1085,9 @@
     if (pblock) closeAssistant(); else openAssistant();
     focusKb();
   });
+  $('hint').addEventListener('mousedown', e => e.preventDefault());
+  $('hintYes').addEventListener('click', e => { e.stopPropagation(); if (MODE !== 'inter' || busy) return; SFX.select(); openAssistant(); focusKb(); });
+  $('hintNo').addEventListener('click', e => { e.stopPropagation(); hideHint(); focusKb(); });
   fmtBtn.b.addEventListener('click', () => { toggleFmt('b'); focusKb(); });
   fmtBtn.i.addEventListener('click', () => { toggleFmt('i'); focusKb(); });
   fmtBtn.u.addEventListener('click', () => { toggleFmt('u'); focusKb(); });
