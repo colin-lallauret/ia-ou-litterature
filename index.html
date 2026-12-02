@@ -210,6 +210,7 @@
   .float svg{width:18px;height:18px;stroke:currentColor;fill:none;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
   #fs{right:max(16px,env(safe-area-inset-right));width:42px}
   #back{left:max(16px,env(safe-area-inset-left));padding:0 16px 0 12px}
+  #snd{right:calc(max(16px,env(safe-area-inset-right)) + 52px);width:42px}
 
   #kb{position:fixed;left:0;bottom:0;width:1px;height:1px;opacity:0;font-size:16px;border:0;padding:0;resize:none;pointer-events:none;z-index:-1}
 
@@ -311,9 +312,12 @@
     <button class="m-btn w" data-mode="inter"><span class="m-key">2</span><strong>Écrire</strong><em>Écrivez dans le traitement de texte. Puis appelez l’Assistant IA et demandez-lui d’écrire à votre place.</em></button>
   </div>
   </div>
-  <p class="m-foot">Sans choix, l’animation démarre seule.</p>
+  <p class="m-foot">Monte le son pour l’immersion. Sans choix, l’animation démarre seule.</p>
 </section>
 
+<button id="snd" class="float" aria-label="Couper le son" title="Son (M)">
+  <svg viewBox="0 0 24 24" id="sndIcon"><path d="M4 9v6h4l5 4V5L8 9H4z"/><path d="M16.5 8.5a5 5 0 0 1 0 7M19 6a8.5 8.5 0 0 1 0 12"/></svg>
+</button>
 <button id="back" class="float" aria-label="Retour au menu"><svg viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6"/></svg>Menu</button>
 <button id="fs" class="float" aria-label="Plein écran" title="Plein écran">
   <svg viewBox="0 0 24 24" id="fsIcon"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>
@@ -384,6 +388,161 @@
   const later = (f, ms) => { const id = setTimeout(f, ms); timers.push(id); return id; };
   function mulberry32(a){return function(){a|=0;a=a+0x6D2B79F5|0;let t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296}}
 
+  /* ================= Son (Web Audio, tout est synthétisé) ================= */
+  const SFX = (() => {
+    let ctx = null, out, rev, noise, bedGain, bedFilter, buzzGain, droneGain, muted = false;
+    const DRONE = .055;
+    const T = () => ctx.currentTime;
+    const ok = () => ctx && ctx.state === 'running';
+
+    function init(){
+      if (ctx){ if (ctx.state === 'suspended') ctx.resume(); return; }
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return;
+      ctx = new AC();
+      const comp = ctx.createDynamicsCompressor();
+      comp.threshold.value = -16; comp.ratio.value = 4; comp.attack.value = .003; comp.release.value = .2;
+      out = ctx.createGain(); out.gain.value = muted ? 0 : 1;
+      out.connect(comp); comp.connect(ctx.destination);
+
+      // bruit blanc réutilisable
+      const len = ctx.sampleRate * 2;
+      noise = ctx.createBuffer(1, len, ctx.sampleRate);
+      const nd = noise.getChannelData(0);
+      for (let i = 0; i < len; i++) nd[i] = Math.random() * 2 - 1;
+
+      // réverbération synthétique (pièce vide)
+      rev = ctx.createConvolver();
+      const ilen = ctx.sampleRate * 2.6, ir = ctx.createBuffer(2, ilen, ctx.sampleRate);
+      for (let c = 0; c < 2; c++){ const d = ir.getChannelData(c); for (let i = 0; i < ilen; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / ilen, 3.2); }
+      rev.buffer = ir;
+      const rg = ctx.createGain(); rg.gain.value = .32; rev.connect(rg); rg.connect(out);
+
+      // nappe grave continue
+      droneGain = ctx.createGain(); droneGain.gain.value = 0;
+      const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 240; lp.Q.value = 2.5;
+      [[55, 'sawtooth', .5], [55.4, 'sawtooth', .5], [82.4, 'triangle', .3], [110.3, 'triangle', .18]].forEach(([f, type, v]) => {
+        const o = ctx.createOscillator(); o.type = type; o.frequency.value = f;
+        const g = ctx.createGain(); g.gain.value = v; o.connect(g); g.connect(lp); o.start();
+      });
+      const lfo = ctx.createOscillator(); lfo.frequency.value = .06;
+      const lg = ctx.createGain(); lg.gain.value = 110; lfo.connect(lg); lg.connect(lp.frequency); lfo.start();
+      lp.connect(droneGain); droneGain.connect(out); droneGain.connect(rev);
+      drone(DRONE, 2.5);
+
+      // couche de glitch : bruit filtré + écrasé, et bourdonnement électrique
+      const ns = ctx.createBufferSource(); ns.buffer = noise; ns.loop = true;
+      bedFilter = ctx.createBiquadFilter(); bedFilter.type = 'bandpass'; bedFilter.frequency.value = 1800; bedFilter.Q.value = .9;
+      const crush = ctx.createWaveShaper();
+      const curve = new Float32Array(4096);
+      for (let i = 0; i < 4096; i++){ const x = i / 4096 * 2 - 1; curve[i] = Math.round(x * 5) / 5; }
+      crush.curve = curve;
+      bedGain = ctx.createGain(); bedGain.gain.value = 0;
+      ns.connect(bedFilter); bedFilter.connect(crush); crush.connect(bedGain); bedGain.connect(out); ns.start();
+      const buzz = ctx.createOscillator(); buzz.type = 'square'; buzz.frequency.value = 50;
+      const bf = ctx.createBiquadFilter(); bf.type = 'lowpass'; bf.frequency.value = 900;
+      buzzGain = ctx.createGain(); buzzGain.gain.value = 0;
+      buzz.connect(bf); bf.connect(buzzGain); buzzGain.connect(out); buzz.start();
+    }
+
+    function env(g, t, a, peak, d){
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.linearRampToValueAtTime(peak, t + a);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + a + d);
+    }
+    function send(g, amt){ if (!amt) return; const s = ctx.createGain(); s.gain.value = amt; g.connect(s); s.connect(rev); }
+    function nb({ f = 3000, q = 1, type = 'bandpass', dur = .04, vol = .3, t = 0, rv = 0 }){
+      const s = ctx.createBufferSource(); s.buffer = noise;
+      const fl = ctx.createBiquadFilter(); fl.type = type; fl.frequency.value = f; fl.Q.value = q;
+      const g = ctx.createGain(); const t0 = T() + t;
+      env(g, t0, .002, vol, dur);
+      s.connect(fl); fl.connect(g); g.connect(out); send(g, rv);
+      s.start(t0, Math.random() * 1.5, dur + .1);
+    }
+    function tn({ f = 440, to = 0, type = 'sine', dur = .1, vol = .2, t = 0, a = .003, rv = 0 }){
+      const o = ctx.createOscillator(); o.type = type;
+      const g = ctx.createGain(); const t0 = T() + t;
+      o.frequency.setValueAtTime(f, t0);
+      if (to) o.frequency.exponentialRampToValueAtTime(to, t0 + a + dur);
+      env(g, t0, a, vol, dur);
+      o.connect(g); g.connect(out); send(g, rv);
+      o.start(t0); o.stop(t0 + a + dur + .1);
+    }
+    function drone(level, tau){
+      if (!droneGain) return;
+      const p = droneGain.gain;
+      p.cancelScheduledValues(T()); p.setValueAtTime(p.value, T()); p.setTargetAtTime(level, T(), tau);
+    }
+
+    return {
+      init,
+      // frappe : clavier mécanique pour l'humain, bips froids pour la machine
+      key(kind, ge){
+        if (!ok()) return;
+        if (kind === 'human'){ nb({ f: rand(2600, 4200), q: 1.3, dur: .035, vol: .2 }); tn({ f: rand(150, 210), dur: .04, vol: .1 }); }
+        else if (kind === 'space'){ nb({ f: 1300, q: .9, dur: .05, vol: .24 }); tn({ f: 105, dur: .07, vol: .14 }); }
+        else if (kind === 'back'){ nb({ f: 5200, q: 2, dur: .03, vol: .14 }); tn({ f: 240, dur: .03, vol: .06 }); }
+        else { tn({ f: pick([880, 1175, 1320, 1568, 1760]) * (1 + (ge || 0) * rand(-.35, .35)), type: 'square', dur: .03, vol: .045 }); nb({ f: 6500, q: 3, dur: .02, vol: .06 }); }
+      },
+      term(){ if (ok()) tn({ f: rand(1900, 2300), type: 'square', dur: .022, vol: .035 }); },
+      hit(p){
+        if (!ok()) return;
+        nb({ f: rand(700, 3200), q: .5, dur: .1 + .22 * p, vol: .32 * p, rv: .3 });
+        tn({ f: 95, to: 38, dur: .28, vol: .45 * p });
+        tn({ f: rand(200, 1400), type: 'square', dur: .05, vol: .05 * p, t: .04 });
+      },
+      error(){ if (!ok()) return; tn({ f: 880, dur: .09, vol: .1, rv: .4 }); tn({ f: 622, dur: .2, vol: .1, t: .1, rv: .4 }); },
+      explode(){
+        if (!ok()) return;
+        nb({ type: 'lowpass', f: 2200, q: .3, dur: 1.3, vol: .7, rv: .7 });
+        tn({ f: 130, to: 26, dur: 1.2, vol: .7 });
+        tn({ f: 2600, to: 70, type: 'sawtooth', dur: .7, vol: .07 });
+        for (let i = 0; i < 6; i++) tn({ f: rand(1500, 5000), dur: .12, vol: .04, t: rand(0, .5), rv: .6 });
+      },
+      crtOff(){
+        if (!ok()) return;
+        tn({ f: 9000, to: 13000, dur: .5, vol: .025 });
+        tn({ f: 420, to: 28, dur: .6, vol: .3, t: .3 });
+        nb({ type: 'lowpass', f: 300, dur: .09, vol: .55, t: .85 });
+        drone(.006, .4);
+      },
+      crtOn(){
+        if (!ok()) return;
+        nb({ type: 'lowpass', f: 220, dur: .07, vol: .45 });
+        tn({ f: 55, to: 230, dur: .5, vol: .18 });
+        tn({ f: 11500, to: 9800, dur: .9, vol: .018, a: .06 });
+        drone(DRONE, 1.2);
+      },
+      chime(){ if (ok()) [523.25, 659.25, 783.99, 1046.5].forEach((f, i) => tn({ f, dur: 2.4, vol: .06, t: i * .12, a: .02, rv: .9 })); },
+      swell(){
+        if (!ok()) return;
+        drone(.09, 1.5);
+        [65.4, 98, 130.8, 196].forEach((f, i) => tn({ f, type: 'triangle', dur: 4.5, vol: .1 - i * .015, a: 1.6, rv: .7 }));
+      },
+      shatter(){
+        if (!ok()) return;
+        nb({ type: 'highpass', f: 6500, dur: .9, vol: .35, rv: .8 });
+        tn({ f: 300, to: 40, dur: .7, vol: .35 });
+        for (let i = 0; i < 10; i++) tn({ f: rand(2200, 6000), dur: .15, vol: .035, t: rand(0, .6), rv: .8 });
+      },
+      fadeOut(){ drone(0, .5); },
+      tick(){ if (ok()) tn({ f: 2400, dur: .015, vol: .025 }); },
+      select(){ if (ok()){ tn({ f: 660, dur: .14, vol: .07, rv: .5 }); tn({ f: 990, dur: .3, vol: .06, t: .07, rv: .5 }); } },
+      reset(){ if (!ctx) return; drone(DRONE, .6); bedGain.gain.value = 0; buzzGain.gain.value = 0; },
+      // appelé à chaque image : la couche de glitch suit l'intensité visuelle
+      update(ge){
+        if (!ok()) return;
+        // valeurs posées directement (ge est déjà lissé) : pas d'événements d'automation qui s'accumulent
+        bedGain.gain.value = ge * ge * .2;
+        buzzGain.gain.value = ge * ge * ge * .1;
+        bedFilter.frequency.value = 300 + Math.random() * 5200 * ge;
+        if (ge > .25 && Math.random() < ge * .1) tn({ f: rand(70, 3200), type: pick(['square', 'sawtooth']), dur: rand(.02, .08), vol: .045 * ge });
+      },
+      toggle(){ muted = !muted; if (out) out.gain.setTargetAtTime(muted ? 0 : 1, T(), .05); return muted; },
+      get muted(){ return muted; }
+    };
+  })();
+
   /* ================= Éditeur ================= */
   function mk(cls, c){ const s = document.createElement('span'); s.className = cls; if (c != null){ s.textContent = c; s._c = c; s._st = 0; } return s; }
 
@@ -405,6 +564,7 @@
       if (MODE === 'auto') detectAuto();
       else promptTick(c);
     }
+    SFX.key(/\s/.test(c) ? 'space' : typeMode === 'prompt' ? 'prompt' : 'human', ge);
     updateCount();
   }
 
@@ -412,6 +572,7 @@
     if (typeMode === 'prompt' && chars.length <= pStartC) return;
     const s = chars.pop(); if (!s) return;
     intended = intended.slice(0, -1);
+    SFX.key('back');
     const p = s.parentNode; s.remove();
     if (p && p.classList.contains('w') && !p.firstChild) p.remove();
     const prev = cursor.previousSibling;
@@ -516,6 +677,7 @@
   // Impact : flash inversé + pic de glitch
   function hit(power){
     burst = Math.max(burst, power);
+    SFX.hit(power);
     if (RM) return;
     win.classList.add('flash');
     later(() => win.classList.remove('flash'), 70 + Math.random() * 60);
@@ -533,6 +695,7 @@
       <div class="dlg-b"><div class="warn"></div><div><div class="dlg-t">${text}</div>${sub ? `<div class="dlg-s">${sub}</div>` : ''}</div></div>
       <div class="dlg-f"><span>Annuler</span><span>OK</span></div>`;
     dialogs.appendChild(d);
+    SFX.error();
     dlgCount++;
     requestAnimationFrame(() => requestAnimationFrame(() => d.classList.add('in')));
   }
@@ -560,8 +723,8 @@
     camEl.style.transform = `scale(${scale})`;
     camEl.style.opacity = opacity;
   }
-  function crtOn(){ crt.className = ''; void crt.offsetWidth; crt.className = 'on'; }
-  function crtOff(){ crt.className = 'off'; }
+  function crtOn(){ crt.className = ''; void crt.offsetWidth; crt.className = 'on'; SFX.crtOn(); }
+  function crtOff(){ crt.className = 'off'; SFX.crtOff(); }
 
   /* ================= Particules ================= */
   function shatter(els, colors, power){
@@ -583,6 +746,7 @@
   }
 
   function explodePrompt(){
+    SFX.explode();
     shatter(chars.slice(pStartC).filter(s => s.classList.contains('ch')), ['#111', '#2f4bff', '#00e5ff', '#ff1f5a', '#ffffff'], 1);
     leavePrompt();
     hit(1);
@@ -657,16 +821,17 @@
       W(.55), { k:'back', d:.14 }, { k:'back', d:.24 }, { k:'type', c:'é', d:.3 },
       ...humanOps(" longtemps avant d’écrire cette phrase, puis je l’ai laissée telle quelle.", rnd),
       W(.7),
-      fn(() => merci.classList.add('in')), W(3),
+      fn(() => { merci.classList.add('in'); SFX.chime(); }), W(3),
       // 6. Carton final
       fn(() => cam(.82, 2.4, 0)), W(1.5),
-      fn(() => { card.className = 'in'; }), W(3),
+      fn(() => { card.className = 'in'; SFX.swell(); }), W(3),
       fn(() => {
         if (RM){ ia.style.transition = 'opacity 1s'; ia.style.opacity = 0; }
         else { shatter([...ia.children], ['#2f4bff', '#00e5ff', '#ff1f5a', '#f2f2f2'], 1.4); ia.classList.add('gone'); }
+        SFX.shatter();
       }),
       W(1), fn(() => card.classList.add('after')), W(5.2),
-      fn(() => veil.classList.add('on')), W(1.3),
+      fn(() => { veil.classList.add('on'); SFX.fadeOut(); }), W(1.3),
       fn(startAuto)
     ];
   }
@@ -676,7 +841,7 @@
       case 'wait':  wait += op.d; break;
       case 'type':  typeChar(op.c); wait += op.d + (op.p ? ge * Math.random() * .14 : 0); break;
       case 'back':  backspace(); wait += op.d; break;
-      case 'rtype': refuseTxt.textContent += op.c; wait += op.d; break;
+      case 'rtype': refuseTxt.textContent += op.c; if (op.c !== ' ') SFX.term(); wait += op.d; break;
       case 'fn':    op.f(); wait += op.d; break;
     }
   }
@@ -684,6 +849,7 @@
   /* ================= Modes ================= */
   function stopAll(){
     timers.forEach(clearTimeout); timers = [];
+    SFX.reset();
     queue = []; qi = 0; wait = 0; busy = false;
     clearText();
     cursor.classList.remove('frozen');
@@ -733,6 +899,7 @@
     kb.blur();
     menu.classList.remove('counting');
     menu.classList.add('in');
+    $('snd').classList.add('show');
     void menu.offsetWidth;
     menu.classList.add('counting');
     clearTimeout(menuTimer);
@@ -774,7 +941,7 @@
     enterPrompt();
     btnAI.classList.add('alarm'); btnAI.textContent = AI_CLOSE;
     gTarget = .05; hit(.4);
-    setMode('ok', 'Assistant IA : décrivez ce que vous voulez, Entrée pour envoyer');
+    setMode('ok', 'Assistant IA : décrivez ce que vous voulez');
   }
   function closeAssistant(){
     if (!pblock || busy) return;
@@ -784,7 +951,7 @@
     later(() => {
       leavePrompt(); restoreAfterPrompt();
       busy = false;
-      merci.classList.add('in'); later(() => merci.classList.remove('in'), 3800);
+      merci.classList.add('in'); SFX.chime(); later(() => merci.classList.remove('in'), 3800);
       focusKb();
     }, 420);
   }
@@ -1029,6 +1196,7 @@
     renderWindow(now);
     renderNoise();
     renderParticles(dt);
+    SFX.update(ge);
 
     const v = Math.round((1 - g) * 100);
     if (v !== lastInteg){
@@ -1046,9 +1214,10 @@
   let idleT;
   function poke(){
     if (canFS) fsBtn.classList.add('show');
+    $('snd').classList.add('show');
     backBtn.classList.toggle('show', MODE !== 'menu');
     clearTimeout(idleT);
-    idleT = setTimeout(() => { fsBtn.classList.remove('show'); backBtn.classList.remove('show'); }, 2400);
+    idleT = setTimeout(() => { fsBtn.classList.remove('show'); backBtn.classList.remove('show'); if (MODE !== 'menu') $('snd').classList.remove('show'); }, 2400);
   }
   addEventListener('mousemove', () => { poke(); cancelCountdown(); }, { passive:true });
   addEventListener('touchstart', () => { poke(); cancelCountdown(); }, { passive:true });
@@ -1066,7 +1235,27 @@
   };
   document.addEventListener('fullscreenchange', setFsIcon);
   document.addEventListener('webkitfullscreenchange', setFsIcon);
-  document.querySelectorAll('.m-btn').forEach(b => b.addEventListener('click', e => { e.stopPropagation(); choose(b.dataset.mode); }));
+  document.querySelectorAll('.m-btn').forEach(b => {
+    b.addEventListener('click', e => { e.stopPropagation(); SFX.init(); SFX.select(); choose(b.dataset.mode); });
+    b.addEventListener('mouseenter', () => SFX.tick());
+  });
+
+  // Son : le navigateur n'autorise l'audio qu'après un premier geste
+  const sndBtn = $('snd');
+  const ICON_ON  = '<path d="M4 9v6h4l5 4V5L8 9H4z"/><path d="M16.5 8.5a5 5 0 0 1 0 7M19 6a8.5 8.5 0 0 1 0 12"/>';
+  const ICON_OFF = '<path d="M4 9v6h4l5 4V5L8 9H4z"/><path d="M17 9l5 6M22 9l-5 6"/>';
+  const unlock = () => SFX.init();
+  addEventListener('pointerdown', unlock, { passive:true });
+  addEventListener('keydown', unlock);
+  addEventListener('touchstart', unlock, { passive:true });
+  function toggleSound(){
+    SFX.init();
+    const m = SFX.toggle();
+    $('sndIcon').innerHTML = m ? ICON_OFF : ICON_ON;
+    sndBtn.setAttribute('aria-label', m ? 'Activer le son' : 'Couper le son');
+  }
+  sndBtn.addEventListener('click', e => { e.stopPropagation(); toggleSound(); focusKb(); });
+  addEventListener('keydown', e => { if ((e.key === 'm' || e.key === 'M') && MODE !== 'inter') toggleSound(); });
 
   /* ================= Démarrage ================= */
   const start = () => { showMenu(); last = performance.now(); requestAnimationFrame(frame); };
